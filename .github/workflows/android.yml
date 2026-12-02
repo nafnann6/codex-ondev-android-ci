@@ -66,6 +66,8 @@ jobs:
           distribution: temurin
           java-version: '17'
       - uses: android-actions/setup-android@v3
+        with:
+          packages: platform-tools
       - name: Native host toolchain
         run: |
           sudo apt-get update -qq
