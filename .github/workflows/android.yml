@@ -1,0 +1,139 @@
+name: Android
+run-name: Android ${{ inputs.variant }} ${{ inputs.build_id }}
+on:
+  workflow_dispatch:
+    inputs:
+      variant:
+        type: choice
+        options: [debug, bundle, release, both]
+        default: both
+      build_id:
+        type: string
+        required: true
+      source_asset:
+        type: string
+        required: true
+      source_sha256:
+        type: string
+        required: true
+permissions:
+  contents: read
+concurrency:
+  group: android-builder
+  cancel-in-progress: false
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      max-parallel: 1
+      matrix:
+        variant: ${{ fromJSON(inputs.variant == 'both' && '["debug","bundle"]' || format('["{0}"]', inputs.variant)) }}
+    defaults:
+      run:
+        working-directory: source
+    env:
+      ONDEV_GRADLE_WORKERS: '2'
+      GRADLE_OPTS: -Dorg.gradle.daemon=false -Dorg.gradle.jvmargs=-Xmx4g
+      CCACHE_DIR: /home/runner/.cache/ccache
+      ONDEV_SOURCE: ${{ runner.temp }}/ondev-source
+      ONDEV_SIGNING_PROPS: ${{ runner.temp }}/signing/signing.properties
+      PRIVATE_REPO: nafnann6/codex-ondev-android-source
+    steps:
+      - name: Fetch private source
+        working-directory: ${{ github.workspace }}
+        env:
+          GH_TOKEN: ${{ secrets.SOURCE_TOKEN }}
+          SOURCE_ASSET: ${{ inputs.source_asset }}
+          SOURCE_SHA: ${{ inputs.source_sha256 }}
+        run: |
+          [[ "$SOURCE_ASSET" =~ ^source-[a-zA-Z0-9-]+.tar.gz$ ]]
+          [[ "$SOURCE_SHA" =~ ^[a-f0-9]{64}$ ]]
+          mkdir -p source
+          gh release download build-inputs -R "$PRIVATE_REPO" -p "$SOURCE_ASSET" -D "$RUNNER_TEMP"
+          printf '%s  %s\n' "$SOURCE_SHA" "$RUNNER_TEMP/$SOURCE_ASSET" | sha256sum -c -
+          tar -xzf "$RUNNER_TEMP/$SOURCE_ASSET" -C source
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22.22.0'
+      - uses: pnpm/action-setup@v4
+        with:
+          version: '10.32.1'
+          package_json_file: source/package.json
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: android-actions/setup-android@v3
+      - name: Native host toolchain
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y ccache
+          sdkmanager 'platforms;android-37' 'build-tools;37.0.0' 'ndk;27.1.12297006' 'cmake;3.22.1'
+          ccache --max-size=1G
+      - run: pnpm install --frozen-lockfile
+      - name: Restore encrypted incremental state
+        uses: actions/cache/restore@v4
+        id: native-cache
+        with:
+          path: ${{ runner.temp }}/native-cache.gpg
+          key: native-v2-${{ runner.os }}-${{ matrix.variant }}-${{ hashFiles('source/pnpm-lock.yaml', 'source/plugins/**', 'source/app.config.js', 'source/app.json') }}-${{ github.run_id }}
+          restore-keys: |
+            native-v2-${{ runner.os }}-${{ matrix.variant }}-${{ hashFiles('source/pnpm-lock.yaml', 'source/plugins/**', 'source/app.config.js', 'source/app.json') }}-
+      - name: Decrypt incremental state
+        env:
+          CACHE_KEY: ${{ secrets.ARTIFACT_KEY }}
+        run: |
+          if [ -f "$RUNNER_TEMP/native-cache.gpg" ]; then
+            gpg --batch --pinentry-mode loopback --passphrase-fd 3 --decrypt "$RUNNER_TEMP/native-cache.gpg" 3<<<"$CACHE_KEY" | tar -xz -C /
+          fi
+      - name: Private rootfs
+        if: matrix.variant != 'debug'
+        env:
+          GH_TOKEN: ${{ secrets.SOURCE_TOKEN }}
+        run: |
+          dest="$ONDEV_SOURCE/install_time_assets/src/main/assets"
+          mkdir -p "$dest"
+          gh release download build-inputs -R "$PRIVATE_REPO" -p 'rootfs.tar.zst.bin*' -D "$dest"
+          cd "$dest"
+          echo 'c86ff5afedca0dacc262ef39653347a035837805d19a8ec3437d4494c40cf5e2  rootfs.tar.zst.bin' | sha256sum -c -
+      - name: Materialize signing outside workspace
+        env:
+          SIGNING: ${{ matrix.variant == 'bundle' && secrets.UPLOAD_SIGNING_B64 || secrets.RELEASE_SIGNING_B64 }}
+        run: |
+          umask 077
+          mkdir -p "$RUNNER_TEMP/signing"
+          printf '%s' "$SIGNING" | base64 -d | tar -xf - -C "$RUNNER_TEMP/signing"
+          printf '\nstoreFile=%s/signing/key.keystore\n' "$RUNNER_TEMP" >> "$ONDEV_SIGNING_PROPS"
+      - name: Build
+        run: bash scripts/build-android-runner.sh '${{ matrix.variant }}'
+      - name: Bundle verifier
+        if: matrix.variant == 'bundle'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release download 1.18.3 -R google/bundletool -p bundletool-all-1.18.3.jar -D "$RUNNER_TEMP"
+          echo "BUNDLETOOL_JAR=$RUNNER_TEMP/bundletool-all-1.18.3.jar" >> "$GITHUB_ENV"
+      - name: Verify artifact
+        run: python3 scripts/verify-android-artifact.py '${{ matrix.variant }}'
+      - name: Encrypt artifacts and incremental state
+        env:
+          CACHE_KEY: ${{ secrets.ARTIFACT_KEY }}
+        run: |
+          ccache --show-stats > build-output/ccache.txt
+          printf 'restored=%s\nrun=%s\nsource_sha=%s\n' '${{ steps.native-cache.outputs.cache-matched-key }}' '${{ github.run_id }}' '${{ inputs.source_sha256 }}' > build-output/build-info.txt
+          mkdir -p "$RUNNER_TEMP/artifacts"
+          tar -czf - build-output | gpg --batch --yes --pinentry-mode loopback --passphrase-fd 3 --symmetric --cipher-algo AES256 -o "$RUNNER_TEMP/artifacts/android-${{ matrix.variant }}.tar.gz.gpg" 3<<<"$CACHE_KEY"
+          cd /
+          tar -czf - --exclude='*/build/outputs' --exclude='*.lock' --exclude='*/daemon' "${GITHUB_WORKSPACE#/}/source/android" home/runner/.gradle/caches home/runner/.gradle/wrapper home/runner/.cache/ccache | gpg --batch --yes --pinentry-mode loopback --passphrase-fd 3 --symmetric --cipher-algo AES256 -o "$RUNNER_TEMP/native-cache.gpg" 3<<<"$CACHE_KEY"
+      - uses: actions/cache/save@v4
+        with:
+          path: ${{ runner.temp }}/native-cache.gpg
+          key: ${{ steps.native-cache.outputs.cache-primary-key }}
+      - name: Upload encrypted outputs privately
+        env:
+          GH_TOKEN: ${{ secrets.SOURCE_TOKEN }}
+        run: |
+          mv "$RUNNER_TEMP/artifacts/android-${{ matrix.variant }}.tar.gz.gpg" "$RUNNER_TEMP/artifacts/android-${{ matrix.variant }}-${{ github.run_id }}.tar.gz.gpg"
+          gh release upload build-outputs -R "$PRIVATE_REPO" "$RUNNER_TEMP/artifacts/"*.gpg
