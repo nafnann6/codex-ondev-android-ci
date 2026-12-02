@@ -39,6 +39,7 @@ jobs:
       GRADLE_OPTS: -Dorg.gradle.daemon=false -Dorg.gradle.jvmargs=-Xmx4g
       CCACHE_DIR: /home/runner/.cache/ccache
       PRIVATE_REPO: nafnann6/codex-ondev-android-source
+      SOURCE_SNAPSHOT_SHA256: ${{ inputs.source_sha256 }}
     steps:
       - name: Fetch private source
         working-directory: ${{ github.workspace }}
@@ -89,6 +90,8 @@ jobs:
         run: |
           pnpm typecheck
           node scripts/test-review-bridge.cjs
+          mkdir -p build-output/audit
+          node scripts/test-bb-runtime.cjs
       - name: Cache host SDK
         uses: actions/cache@v4
         with:
@@ -114,6 +117,15 @@ jobs:
           gh release download build-inputs -R "$PRIVATE_REPO" -p 'rootfs.tar.zst.bin*' -D "$dest"
           cd "$dest"
           echo 'c86ff5afedca0dacc262ef39653347a035837805d19a8ec3437d4494c40cf5e2  rootfs.tar.zst.bin' | sha256sum -c -
+      - name: Private compatible BB runtime
+        env:
+          GH_TOKEN: ${{ secrets.SOURCE_TOKEN }}
+        run: |
+          asset=$(node -p "JSON.parse(require('fs').readFileSync('server/bb-runtime.json')).asset")
+          sha=$(node -p "JSON.parse(require('fs').readFileSync('server/bb-runtime.json')).sha256")
+          gh release download build-inputs -R "$PRIVATE_REPO" -p "$asset" -D "$RUNNER_TEMP"
+          printf '%s  %s\n' "$sha" "$RUNNER_TEMP/$asset" | sha256sum -c -
+          echo "ONDEV_BB_ARCHIVE=$RUNNER_TEMP/$asset" >> "$GITHUB_ENV"
       - name: Materialize signing outside workspace
         env:
           SIGNING: ${{ matrix.variant == 'bundle' && secrets.UPLOAD_SIGNING_B64 || secrets.RELEASE_SIGNING_B64 }}
