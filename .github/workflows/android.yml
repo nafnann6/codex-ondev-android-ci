@@ -59,7 +59,7 @@ jobs:
           node-version: '22.22.0'
       - uses: pnpm/action-setup@v4
         with:
-          version: '9.15.1'
+          version: '12.25.1'
           package_json_file: source/package.json
       - uses: actions/setup-java@v4
         with:
@@ -68,25 +68,14 @@ jobs:
       - uses: android-actions/setup-android@v3
         with:
           packages: platform-tools
-      - name: Native host toolchain
-        run: |
-          sudo apt-get update -qq
-          sudo apt-get install -y ccache
-          sdkmanager 'platforms;android-37.0' 'build-tools;37.0.0' 'ndk;27.1.12297006' 'cmake;3.22.1'
-          ccache --max-size=1G
-      - run: pnpm install --frozen-lockfile
-      - name: Type and bridge checks
-        run: |
-          pnpm typecheck
-          node scripts/test-review-bridge.cjs
       - name: Restore encrypted incremental state
         uses: actions/cache/restore@v4
         id: native-cache
         with:
           path: ${{ runner.temp }}/native-cache.gpg
-          key: native-v2-${{ runner.os }}-${{ matrix.variant }}-${{ hashFiles('source/pnpm-lock.yaml', 'source/plugins/**', 'source/app.config.js', 'source/app.json') }}-${{ github.run_id }}
+          key: native-v3-${{ runner.os }}-${{ matrix.variant }}-${{ hashFiles('source/pnpm-lock.yaml', 'source/plugins/**', 'source/app.config.js', 'source/app.json') }}-${{ github.run_id }}
           restore-keys: |
-            native-v2-${{ runner.os }}-${{ matrix.variant }}-${{ hashFiles('source/pnpm-lock.yaml', 'source/plugins/**', 'source/app.config.js', 'source/app.json') }}-
+            native-v3-${{ runner.os }}-${{ matrix.variant }}-${{ hashFiles('source/pnpm-lock.yaml', 'source/plugins/**', 'source/app.config.js', 'source/app.json') }}-
       - name: Decrypt incremental state
         env:
           CACHE_KEY: ${{ secrets.ARTIFACT_KEY }}
@@ -94,6 +83,26 @@ jobs:
           if [ -f "$RUNNER_TEMP/native-cache.gpg" ]; then
             gpg --batch --pinentry-mode loopback --passphrase-fd 3 --decrypt "$RUNNER_TEMP/native-cache.gpg" 3<<<"$CACHE_KEY" | tar -xz -C /
           fi
+      - run: pnpm install --frozen-lockfile
+      - name: Type and bridge checks
+        run: |
+          pnpm typecheck
+          node scripts/test-review-bridge.cjs
+      - name: Cache host SDK
+        uses: actions/cache@v4
+        with:
+          path: |
+            ${{ env.ANDROID_HOME }}/platforms/android-37.0
+            ${{ env.ANDROID_HOME }}/build-tools/37.0.0
+            ${{ env.ANDROID_HOME }}/ndk/27.1.12297006
+            ${{ env.ANDROID_HOME }}/cmake/3.22.1
+          key: android-host-x64-sdk37.0-build37-ndk27.1-cmake3.22
+      - name: Native host toolchain
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y ccache
+          sdkmanager 'platforms;android-37.0' 'build-tools;37.0.0' 'ndk;27.1.12297006' 'cmake;3.22.1'
+          ccache --max-size=1G
       - name: Private rootfs
         if: matrix.variant != 'debug'
         env:
@@ -131,8 +140,9 @@ jobs:
           printf 'restored=%s\nrun=%s\nsource_sha=%s\n' '${{ steps.native-cache.outputs.cache-matched-key }}' '${{ github.run_id }}' '${{ inputs.source_sha256 }}' > build-output/build-info.txt
           mkdir -p "$RUNNER_TEMP/artifacts"
           tar -czf - build-output | gpg --batch --yes --pinentry-mode loopback --passphrase-fd 3 --symmetric --cipher-algo AES256 -o "$RUNNER_TEMP/artifacts/android-${{ matrix.variant }}.tar.gz.gpg" 3<<<"$CACHE_KEY"
+          store=$(pnpm store path)
           cd /
-          tar -czf - --exclude='*/build/outputs' --exclude='*.lock' --exclude='*/daemon' "${GITHUB_WORKSPACE#/}/source/android" home/runner/.gradle/caches home/runner/.gradle/wrapper home/runner/.cache/ccache | gpg --batch --yes --pinentry-mode loopback --passphrase-fd 3 --symmetric --cipher-algo AES256 -o "$RUNNER_TEMP/native-cache.gpg" 3<<<"$CACHE_KEY"
+          tar -czf - --exclude='*/build/outputs' --exclude='*.lock' --exclude='*/daemon' "${GITHUB_WORKSPACE#/}/source/android" home/runner/.gradle/caches home/runner/.gradle/wrapper home/runner/.cache/ccache "${store#/}" | gpg --batch --yes --pinentry-mode loopback --passphrase-fd 3 --symmetric --cipher-algo AES256 -o "$RUNNER_TEMP/native-cache.gpg" 3<<<"$CACHE_KEY"
       - uses: actions/cache/save@v4
         with:
           path: ${{ runner.temp }}/native-cache.gpg
