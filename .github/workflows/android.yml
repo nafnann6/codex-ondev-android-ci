@@ -27,7 +27,7 @@ jobs:
     timeout-minutes: 90
     strategy:
       fail-fast: false
-      max-parallel: 1
+      max-parallel: 2
       matrix:
         variant: ${{ fromJSON(inputs.variant == 'both' && '["debug","bundle"]' || format('["{0}"]', inputs.variant)) }}
     defaults:
