@@ -37,8 +37,6 @@ jobs:
       ONDEV_GRADLE_WORKERS: '2'
       GRADLE_OPTS: -Dorg.gradle.daemon=false -Dorg.gradle.jvmargs=-Xmx4g
       CCACHE_DIR: /home/runner/.cache/ccache
-      ONDEV_SOURCE: ${{ runner.temp }}/ondev-source
-      ONDEV_SIGNING_PROPS: ${{ runner.temp }}/signing/signing.properties
       PRIVATE_REPO: nafnann6/codex-ondev-android-source
     steps:
       - name: Fetch private source
@@ -50,6 +48,8 @@ jobs:
         run: |
           [[ "$SOURCE_ASSET" =~ ^source-[a-zA-Z0-9-]+.tar.gz$ ]]
           [[ "$SOURCE_SHA" =~ ^[a-f0-9]{64}$ ]]
+          echo "ONDEV_SOURCE=$RUNNER_TEMP/ondev-source" >> "$GITHUB_ENV"
+          echo "ONDEV_SIGNING_PROPS=$RUNNER_TEMP/signing/signing.properties" >> "$GITHUB_ENV"
           mkdir -p source
           gh release download build-inputs -R "$PRIVATE_REPO" -p "$SOURCE_ASSET" -D "$RUNNER_TEMP"
           printf '%s  %s\n' "$SOURCE_SHA" "$RUNNER_TEMP/$SOURCE_ASSET" | sha256sum -c -
