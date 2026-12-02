@@ -59,7 +59,7 @@ jobs:
           node-version: '22.22.0'
       - uses: pnpm/action-setup@v4
         with:
-          version: '10.32.1'
+          version: '9.15.1'
           package_json_file: source/package.json
       - uses: actions/setup-java@v4
         with:
@@ -75,6 +75,10 @@ jobs:
           sdkmanager 'platforms;android-37.0' 'build-tools;37.0.0' 'ndk;27.1.12297006' 'cmake;3.22.1'
           ccache --max-size=1G
       - run: pnpm install --frozen-lockfile
+      - name: Type and bridge checks
+        run: |
+          pnpm typecheck
+          node scripts/test-review-bridge.cjs
       - name: Restore encrypted incremental state
         uses: actions/cache/restore@v4
         id: native-cache
